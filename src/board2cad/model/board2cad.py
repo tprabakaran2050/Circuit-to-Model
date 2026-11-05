@@ -89,7 +89,7 @@ class Board2CAD(nn.Module):
             m = tokens[:, 1:] != PAD
             acc = ((logits[:, :-1].argmax(-1) == tokens[:, 1:]) & m).sum().item() / max(m.sum().item(), 1)
             racc = (rlog[part].argmax(-1) == rot[part]).float().mean().item() if part.any() else 0.0
-        return {"loss": total, "tok": l_tok.item(), "coord": float(l_coord), "rot": float(l_rot),
+        return {"loss": total, "tok": l_tok.item(), "coord": l_coord.item(), "rot": l_rot.item(),
                 "tok_acc": acc, "rot_acc": racc}
 
     # ---- decoding --------------------------------------------------------------------------
@@ -108,9 +108,8 @@ class Board2CAD(nn.Module):
         done = np.zeros(B, bool)
         for _ in range(max_parts + 2):
             s = toks.shape[1] - 1
-            kind = torch.zeros_like(toks)
-            kind[:, 2:] = 2
-            kind[:, 1] = 1
+            pos = torch.arange(toks.shape[1], device=dev)[None].expand_as(toks)
+            kind = torch.where(pos >= 2, 2, torch.where(pos == 1, 1, 0))
             c_full = torch.cat([coords, torch.zeros(B, 1, 4, device=dev)], 1)
             r_full = torch.cat([rots, torch.zeros(B, 1, dtype=torch.long, device=dev)], 1)
             logits, cpred, rlog = self.decoder(toks, self._shifted_inputs(c_full, r_full, kind), memory)
