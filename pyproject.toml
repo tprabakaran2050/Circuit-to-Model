@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "board2cad"
+version = "0.1.0"
+description = "Multi-view images of a PCB to an executable, editable CadQuery parts program"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "pillow", "pyyaml", "torch"]
+
+[project.optional-dependencies]
+cad = ["cadquery"]
+dev = ["pytest"]
+
+[project.scripts]
+board2cad = "board2cad.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: long-running (training) tests, run with -m slow"]
+addopts = "-m 'not slow'"
