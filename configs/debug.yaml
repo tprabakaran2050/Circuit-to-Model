@@ -1,0 +1,13 @@
+# Quick end-to-end smoke run (minutes)
+train:
+  name: debug
+  n_train: 200
+  n_val: 32
+  n_test: 32
+  batch_size: 8
+  steps_stage1: 200
+  steps_stage2: 50
+  eval_every: 100
+  k_choices: [1, 2, 4, 8]
+data:
+  res: 448

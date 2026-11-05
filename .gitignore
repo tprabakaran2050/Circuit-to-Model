@@ -11,3 +11,4 @@ runs/
 graphify-out/
 .claude/
 CLAUDE.md
+*.log
