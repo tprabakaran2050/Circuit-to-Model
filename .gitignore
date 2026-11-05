@@ -10,5 +10,4 @@ runs/
 *.step
 graphify-out/
 .claude/
-CLAUDE.md
 *.log
