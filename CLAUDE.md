@@ -18,7 +18,8 @@ issue is capacity/representation of one token per view, not a plumbing bug. Firs
 
 ## Where we left off / what is running
 - Machine A (Windows, RTX 5080) finished `runs/base` (configs/base.yaml, 3000+600 steps): test F1 0.011/0.015/0.014 for K=1/4/8 (table in STATUS.md). Checkpoints are not in git (runs/ ignored).
-- Machine B should do HANDOFF.md tasks A-D. Task A (grid pooling) is the priority.
+- **Next work: follow `docs/PLAN.md`** (phased plan for executors; supersedes HANDOFF.md tasks A-D). Start at Phase 0 (Mac setup; its doc-copy step is already done) / Phase 1. Plain-words explainer: `docs/EXPLAINER.md`.
+- Workflow: Mac edits/tests/pushes; Windows (RTX 5080) runs GPU commands from each phase's "RUN ON WINDOWS" block and pushes results to `docs/results/`.
 - When you finish something: update STATUS.md tables, tick HANDOFF tasks, update this section, commit, push.
 
 ## Environment gotchas
