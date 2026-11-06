@@ -35,6 +35,7 @@ class ModelConfig:
     fov_deg: float = 50.0     # must match make_cameras
     coord_bins: int = 0       # >0: x,y as bin classification + residual
     aux_cells: float = 0.0    # >0: weight of dense per-cell (object, package) loss on fusion grid tokens
+    aux_src: str = "memory"   # "memory": aux head on fusion output; "features": on pre-fusion grid tokens
 
 
 class Board2CAD(nn.Module):
@@ -133,15 +134,22 @@ class Board2CAD(nn.Module):
         l_obj = F.binary_cross_entropy_with_logits(lg[:, 0], obj, pos_weight=torch.tensor(10.0, device=obj.device))
         pos = obj > 0
         l_cls = F.cross_entropy(lg[pos, 1:], cls[pos]) if pos.any() else lg.sum() * 0
-        rec = (lg[pos, 0] > 0).float().mean().item() if pos.any() else 0.0
-        return l_obj + l_cls, rec
+        pred = lg[:, 0] > 0
+        tp = (pred & pos).sum().item()
+        rec = tp / max(pos.sum().item(), 1)
+        prec = tp / max(pred.sum().item(), 1)
+        f1 = 2 * prec * rec / (prec + rec) if prec + rec > 0 else 0.0
+        return l_obj + l_cls, rec, prec, f1
 
-    def encode(self, images, poses):
+    def _features(self, images, poses):
         feats = self.view_features(images).to(poses.dtype)
         if self.cfg.geo_pos:
             geo = self._geo_embed(poses, images.shape[-1]).to(feats.dtype)
             feats = torch.cat([feats[:, :, :1], feats[:, :, 1:] + geo], 2)
-        return self.fusion(feats, poses)
+        return feats
+
+    def encode(self, images, poses):
+        return self.fusion(self._features(images, poses), poses)
 
     # ---- teacher-forced training pass ------------------------------------------------------
     @staticmethod
@@ -157,7 +165,8 @@ class Board2CAD(nn.Module):
 
     def loss(self, batch: dict, w_coord: float = 0.5, w_rot: float = 0.25) -> dict:
         tokens, coords, rot, kind = batch["tokens"], batch["coords"], batch["rot"], batch["kind"]
-        memory = self.encode(batch["images"], batch["poses"])
+        feats = self._features(batch["images"], batch["poses"])
+        memory = self.fusion(feats, batch["poses"])
         logits, cpred, rlog, bins = self.decoder(tokens, self._shifted_inputs(coords, rot, kind), memory)
         l_tok = F.cross_entropy(logits[:, :-1].reshape(-1, VOCAB).float(), tokens[:, 1:].reshape(-1), ignore_index=PAD)
         sel = kind > 0
@@ -180,9 +189,9 @@ class Board2CAD(nn.Module):
         total = l_tok + w_coord * l_coord + w_rot * l_rot + 0.5 * l_bin
         extra = {}
         if self.cfg.aux_cells > 0:
-            l_aux, rec = self._aux_loss(memory, batch)
+            l_aux, rec, prec, f1 = self._aux_loss(feats if self.cfg.aux_src == "features" else memory, batch)
             total = total + self.cfg.aux_cells * l_aux
-            extra = {"aux": l_aux.item(), "aux_rec": rec}
+            extra = {"aux": l_aux.item(), "aux_rec": rec, "aux_prec": prec, "aux_f1": f1}
         with torch.no_grad():
             m = tokens[:, 1:] != PAD
             acc = ((logits[:, :-1].argmax(-1) == tokens[:, 1:]) & m).sum().item() / max(m.sum().item(), 1)

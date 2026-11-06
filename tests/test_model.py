@@ -132,11 +132,13 @@ def test_project_points_matches_cameras():
     assert worst < 0.5
 
 
-def test_aux_cells_shapes_backward_generate():
-    m = _model(pool="grid", pool_grid=4, geo_pos=True, aux_cells=1.0).to(DEV)
+@pytest.mark.parametrize("src", ["memory", "features"])
+def test_aux_cells_shapes_backward_generate(src):
+    m = _model(pool="grid", pool_grid=4, geo_pos=True, aux_cells=1.0, aux_src=src).to(DEV)
     batch = make_batch([1, 2], DataConfig(res=224), 2, DEV)
     out = m.loss(batch)
     assert torch.isfinite(out["loss"]) and "aux" in out and 0 <= out["aux_rec"] <= 1
+    assert 0 <= out["aux_prec"] <= 1 and 0 <= out["aux_f1"] <= 1
     out["loss"].backward()
     assert m.aux_head.weight.grad is not None
     assert len(m.generate(batch["images"], batch["poses"], max_parts=4)) == 2
