@@ -69,3 +69,47 @@ def test_grid_pooling_shapes_and_generate(G):
     out["loss"].backward()
     assert m.fusion.tok_pos.grad is not None
     assert len(m.generate(batch["images"], batch["poses"], max_parts=4)) == 2
+
+
+def test_lift_grid_matches_projection():
+    import numpy as np
+    from board2cad.synth.generate import generate_board
+    from board2cad.synth.render import make_cameras
+    G, res = 16, 448
+    m = _model(pool="grid", pool_grid=G, geo_pos=True)
+    worst = 0.0
+    for seed in range(3):
+        b = generate_board(seed)
+        cams = make_cameras(b, np.random.default_rng(seed), 8, res)
+        lift = m.lift_grid(torch.from_numpy(cams.pose_features())[None], res)[0].numpy()  # (K,G*G,2)
+        for pt in [(b.width / 2, b.length / 2), (b.width * .2, b.length * .8)]:
+            uv, _ = cams.project(np.array([[pt[0], pt[1], 0.0]]))
+            for k in range(8):
+                u, v = uv[k, 0]
+                if not (0 <= u < res and 0 <= v < res):
+                    continue
+                i, j = int(v * G / res), int(u * G / res)
+                err = np.hypot(*(lift[k, i * G + j] - np.array(pt)))
+                worst = max(worst, err)
+                assert err < 15, (seed, k, err)
+    print("max lift error mm", worst)
+
+
+def test_bin_residual_roundtrip():
+    nb = 64
+    t = torch.rand(10000)
+    b = (t * nb).floor().long().clamp(0, nb - 1)
+    q = (t * nb - b - 0.5).clamp(-0.499, 0.499)
+    r = torch.atanh(2 * q)
+    dec = (b + 0.5 + 0.5 * torch.tanh(r)) / nb
+    assert (dec - t).abs().max() < 1e-5 + 0.001 / nb
+
+
+def test_geo_bins_shapes_and_generate():
+    m = _model(pool="grid", pool_grid=16, geo_pos=True, coord_bins=64).to(DEV)
+    batch = make_batch([1, 2], DataConfig(res=224), 2, DEV)
+    out = m.loss(batch)
+    assert torch.isfinite(out["loss"]) and "bin" in out
+    out["loss"].backward()
+    assert m.geo_proj.weight.grad is not None and m.decoder.head_xbin.weight.grad is not None
+    assert len(m.generate(batch["images"], batch["poses"], max_parts=4)) == 2

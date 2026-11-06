@@ -1,6 +1,7 @@
 """Full model: DINOv2(+LoRA) -> view fusion -> program decoder."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,6 +30,9 @@ class ModelConfig:
     dropout: float = 0.1
     max_views: int = 8
     backbone_chunk: int = 32  # images per backbone forward pass
+    geo_pos: bool = False     # add board-plane ray-hit position embedding to grid tokens
+    fov_deg: float = 50.0     # must match make_cameras
+    coord_bins: int = 0       # >0: x,y as bin classification + residual
 
 
 class Board2CAD(nn.Module):
@@ -40,7 +44,10 @@ class Board2CAD(nn.Module):
         self.tokens_per_view = 1 if cfg.pool == "cls" else 1 + cfg.pool_grid ** 2
         self.fusion = ViewFusion(cfg.d, cfg.fusion_layers, cfg.ff, cfg.heads, cfg.max_views,
                                  self.tokens_per_view, dropout=cfg.dropout)
-        self.decoder = ProgramDecoder(cfg.d, cfg.decoder_layers, cfg.ff, cfg.heads, cfg.dropout)
+        self.decoder = ProgramDecoder(cfg.d, cfg.decoder_layers, cfg.ff, cfg.heads, cfg.dropout, cfg.coord_bins)
+        if cfg.geo_pos:
+            assert cfg.pool == "grid", "geo_pos needs pool=grid"
+            self.geo_proj = nn.Linear(26, cfg.d)
 
     # ---- encoding -------------------------------------------------------------------------
     def view_features(self, images: torch.Tensor) -> torch.Tensor:
@@ -61,8 +68,34 @@ class Board2CAD(nn.Module):
                 outs.append(torch.cat([cls[:, None], grid.to(cls.dtype)], 1))
         return torch.cat(outs).reshape(B, K, self.tokens_per_view, -1)
 
+    def lift_grid(self, poses: torch.Tensor, res: int) -> torch.Tensor:
+        """Board-plane (z=0) hit point in mm of each grid-cell centre ray: (B,K,G*G,2)."""
+        G = self.cfg.pool_grid
+        c = res / 2
+        f = c / math.tan(math.radians(self.cfg.fov_deg) / 2)
+        poses = poses.float()
+        R, C = poses[..., :9].reshape(*poses.shape[:2], 3, 3), poses[..., 9:] * 150.0
+        px = (torch.arange(G, device=poses.device, dtype=torch.float32) + 0.5) * res / G
+        v, u = torch.meshgrid(px, px, indexing="ij")
+        d_cam = torch.stack([(u - c) / f, (v - c) / f, torch.ones_like(u)], -1).reshape(-1, 3)
+        d = torch.einsum("bkji,nj->bkni", R, d_cam)  # R^T d_cam
+        dz = d[..., 2].clamp(max=-1e-6)
+        s = (-C[:, :, None, 2] / dz).clamp(0, 3000)
+        return C[:, :, None, :2] + s[..., None] * d[..., :2]
+
+    def _geo_embed(self, poses, res):
+        xy = self.lift_grid(poses, res) / 120.0
+        freq = (2.0 ** torch.arange(6, device=xy.device)) * math.pi
+        a = xy[..., None] * freq  # (B,K,N,2,6)
+        e = torch.cat([xy, a.sin().flatten(-2), a.cos().flatten(-2)], -1)  # 2+12+12 = 26
+        return self.geo_proj(e)
+
     def encode(self, images, poses):
-        return self.fusion(self.view_features(images).to(poses.dtype), poses)
+        feats = self.view_features(images).to(poses.dtype)
+        if self.cfg.geo_pos:
+            geo = self._geo_embed(poses, images.shape[-1]).to(feats.dtype)
+            feats = torch.cat([feats[:, :, :1], feats[:, :, 1:] + geo], 2)
+        return self.fusion(feats, poses)
 
     # ---- teacher-forced training pass ------------------------------------------------------
     @staticmethod
@@ -73,23 +106,36 @@ class Board2CAD(nn.Module):
 
     def forward(self, images, poses, tokens, coords, rot, kind):
         memory = self.encode(images, poses)
-        logits, coord_pred, rot_logits = self.decoder(tokens, self._shifted_inputs(coords, rot, kind), memory)
-        return logits, coord_pred, rot_logits
+        logits, coord_pred, rot_logits, bins = self.decoder(tokens, self._shifted_inputs(coords, rot, kind), memory)
+        return logits, coord_pred, rot_logits, bins
 
     def loss(self, batch: dict, w_coord: float = 0.5, w_rot: float = 0.25) -> dict:
         tokens, coords, rot, kind = batch["tokens"], batch["coords"], batch["rot"], batch["kind"]
-        logits, cpred, rlog = self(batch["images"], batch["poses"], tokens, coords, rot, kind)
+        logits, cpred, rlog, bins = self(batch["images"], batch["poses"], tokens, coords, rot, kind)
         l_tok = F.cross_entropy(logits[:, :-1].reshape(-1, VOCAB).float(), tokens[:, 1:].reshape(-1), ignore_index=PAD)
         sel = kind > 0
         l_coord = (cpred[sel].float() - coords[sel]).abs().mean() if sel.any() else logits.sum() * 0
         part = kind == 2
         l_rot = F.cross_entropy(rlog[part].float(), rot[part]) if part.any() else logits.sum() * 0
-        total = l_tok + w_coord * l_coord + w_rot * l_rot
+        l_dec = l_coord  # decoded-coordinate L1 (logged; comparable across modes)
+        l_bin = logits.sum() * 0
+        if bins is not None and sel.any():
+            nb = self.cfg.coord_bins
+            t = coords[sel][:, :2].float()
+            b = (t * nb).floor().long().clamp(0, nb - 1)
+            q = t * nb - b - 0.5
+            bl = bins[sel].float()  # (N,2,nb)
+            l_bin = (F.cross_entropy(bl[:, 0], b[:, 0]) + F.cross_entropy(bl[:, 1], b[:, 1])) / 2
+            # recover 0.5*tanh(r) from decoded coords (argmax bin is constant; gradient flows to r)
+            res = cpred[sel][:, :2].float() * nb - bl.argmax(-1) - 0.5
+            wh = (cpred[sel][:, 2:].float() - coords[sel][:, 2:]).abs().sum()
+            l_coord = ((res - q).abs().sum() + wh) / (4 * len(t))
+        total = l_tok + w_coord * l_coord + w_rot * l_rot + 0.5 * l_bin
         with torch.no_grad():
             m = tokens[:, 1:] != PAD
             acc = ((logits[:, :-1].argmax(-1) == tokens[:, 1:]) & m).sum().item() / max(m.sum().item(), 1)
             racc = (rlog[part].argmax(-1) == rot[part]).float().mean().item() if part.any() else 0.0
-        return {"loss": total, "tok": l_tok.item(), "coord": l_coord.item(), "rot": l_rot.item(),
+        return {"loss": total, "tok": l_tok.item(), "coord": l_dec.item(), "bin": l_bin.item(), "rot": l_rot.item(),
                 "tok_acc": acc, "rot_acc": racc}
 
     # ---- decoding --------------------------------------------------------------------------
@@ -112,7 +158,7 @@ class Board2CAD(nn.Module):
             kind = torch.where(pos >= 2, 2, torch.where(pos == 1, 1, 0))
             c_full = torch.cat([coords, torch.zeros(B, 1, 4, device=dev)], 1)
             r_full = torch.cat([rots, torch.zeros(B, 1, dtype=torch.long, device=dev)], 1)
-            logits, cpred, rlog = self.decoder(toks, self._shifted_inputs(c_full, r_full, kind), memory)
+            logits, cpred, rlog, _ = self.decoder(toks, self._shifted_inputs(c_full, r_full, kind), memory)
             coords = torch.cat([coords, cpred[:, -1:]], 1)
             rots = torch.cat([rots, rlog[:, -1:].argmax(-1)], 1)
             masks = np.stack([allowed_next(int(toks[b, -1]), int(n_parts[b])) for b in range(B)])
@@ -153,6 +199,10 @@ def count_params(model: Board2CAD) -> dict:
     fusion, dec = n(model.fusion.parameters()), n(model.decoder.parameters())
     d = model.decoder
     heads = n(list(d.head_tok.parameters()) + list(d.head_coord.parameters()) + list(d.head_rot.parameters()))
+    if d.nb:
+        heads += n(list(d.head_xbin.parameters()) + list(d.head_ybin.parameters()))
+    if hasattr(model, "geo_proj"):
+        heads += n(model.geo_proj.parameters())
     emb_dec = n(list(d.tok_emb.parameters()) + list(d.pos_emb.parameters()) + list(d.coord_in.parameters()))
     emb_fus = n(list(model.fusion.pose_proj.parameters()) + list(model.fusion.view_emb.parameters()))
     if model.fusion.tok_pos is not None:
