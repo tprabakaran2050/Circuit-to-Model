@@ -9,5 +9,7 @@ runs/
 *.pth
 *.step
 graphify-out/
-.claude/
+.claude/*
+!.claude/skills/
 *.log
+learn/explorer_data.js

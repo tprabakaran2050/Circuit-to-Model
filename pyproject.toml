@@ -12,6 +12,7 @@ dependencies = ["numpy", "scipy", "pillow", "pyyaml", "torch"]
 [project.optional-dependencies]
 cad = ["cadquery"]
 dev = ["pytest"]
+learn = ["ipykernel", "matplotlib", "nbclient", "nbformat"]
 
 [project.scripts]
 board2cad = "board2cad.cli:main"

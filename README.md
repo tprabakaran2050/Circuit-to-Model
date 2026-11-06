@@ -25,6 +25,28 @@ The first model construction downloads DINOv2 ViT-S/14 through `torch.hub`.
 .venv\Scripts\python scripts\run_b1.py --config configs/base.yaml   # detect-then-place baseline
 ```
 
+## Learning the code (learn/)
+- `learn/00_one_board_end_to_end.ipynb`: one seed through the whole pipeline (generate, targets, render, model, loss, training, decoding, scoring) with printed inputs/outputs and the math. CPU, about a minute.
+- `/breakout` in Claude Code with code highlighted makes `learn/breakouts/<module>__<name>.ipynb`: callers, math, traced real values, an empty cell to rewrite it yourself, a checker, a plot. Save the notebook, then `/check` reviews what you wrote.
+- `learn/explorer.html`: interactive view of the same pipeline. Build its data first (below), then open the file in a browser.
+
+**If Mac:**
+```
+uv venv && uv pip install -e ".[dev,learn]"                          # once
+.venv/bin/python learn/run_nb.py learn/breakouts/grammar__board_to_targets.ipynb   # smoke test: prints "TODO: fill in ..."
+.venv/bin/python learn/dump_explorer.py                              # data for explorer.html
+open learn/explorer.html
+```
+
+**If Windows** (after the Setup section above):
+```
+uv pip install --python .venv\Scripts\python.exe ipykernel matplotlib nbclient nbformat   # once
+.venv\Scripts\python learn\run_nb.py learn\breakouts\grammar__board_to_targets.ipynb   # smoke test: prints "TODO: fill in ..."
+.venv\Scripts\python learn\dump_explorer.py                          # data for explorer.html
+start learn\explorer.html
+```
+On both: in VSCode pick `.venv` as the notebook kernel. `/breakout` and `/check` live in `.claude/skills/` and pick the right Python themselves.
+
 ## Layout
 - `src/board2cad/schema.py, packages.py, grammar.py, program.py, builder.py` - program representation and CadQuery execution
 - `src/board2cad/synth/` - procedural boards, GPU ray-cast renderer with domain randomisation, on-the-fly batches

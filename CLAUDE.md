@@ -20,6 +20,7 @@ issue is capacity/representation of one token per view, not a plumbing bug. Firs
 - Machine A (Windows, RTX 5080) finished `runs/base` (configs/base.yaml, 3000+600 steps): test F1 0.011/0.015/0.014 for K=1/4/8 (table in STATUS.md). Checkpoints are not in git (runs/ ignored).
 - **Next work: follow `docs/PLAN.md`** (phased plan for executors; supersedes HANDOFF.md tasks A-D). Start at Phase 0 (Mac setup; its doc-copy step is already done) / Phase 1. Plain-words explainer: `docs/EXPLAINER.md`.
 - Workflow: Mac edits/tests/pushes; Windows (RTX 5080) runs GPU commands from each phase's "RUN ON WINDOWS" block and pushes results to `docs/results/`.
+- Learning tools (2026-11-06): `learn/` (walkthrough notebook, `trace.show`, `run_nb.py`, explorer) and project skills `/breakout` + `/check` in `.claude/skills/`. Mac: `.venv/bin/python`; Windows: `.venv\Scripts\python.exe` (install the notebook packages per README "Learning the code" first). Nothing in `src/` depends on `learn/`.
 - When you finish something: update STATUS.md tables, tick HANDOFF tasks, update this section, commit, push.
 
 ## Environment gotchas
