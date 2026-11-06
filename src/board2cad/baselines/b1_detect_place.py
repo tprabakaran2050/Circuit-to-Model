@@ -29,8 +29,20 @@ class Detection:
     pkg: str
     u: float   # pixel coords in the view
     v: float
-    rot: int
+    angle: float  # image-space radians: direction of the part's local +x axis in the photo
     score: float = 1.0
+
+
+def image_angle(cams: Cameras, k: int, x: float, y: float, z: float, rot: int) -> float:
+    a = rot * np.pi / 2
+    uv, _ = cams.project(np.array([[x, y, z], [x + 3 * np.cos(a), y + 3 * np.sin(a), z]]))
+    return float(np.arctan2(uv[k, 1, 1] - uv[k, 0, 1], uv[k, 1, 0] - uv[k, 0, 0]))
+
+
+def board_rot_from_image(cams: Cameras, k: int, u: float, v: float, angle: float, z: float) -> int:
+    x1, y1 = lift_to_plane(cams, k, u, v, z)
+    x2, y2 = lift_to_plane(cams, k, u + 10 * np.cos(angle), v + 10 * np.sin(angle), z)
+    return int(round(np.arctan2(y2 - y1, x2 - x1) / (np.pi / 2))) % 4
 
 
 def lift_to_plane(cams: Cameras, k: int, u: float, v: float, z: float) -> tuple[float, float]:
@@ -50,7 +62,8 @@ def detections_to_board(per_view: list[list[Detection]], cams: Cameras, width: f
     for k, dets in enumerate(per_view):
         for d in dets:
             x, y = lift_to_plane(cams, k, d.u, d.v, PACKAGES[d.pkg].z)
-            pts.append((d.pkg, x, y, d.rot, d.score))
+            rot = board_rot_from_image(cams, k, d.u, d.v, d.angle, PACKAGES[d.pkg].z)
+            pts.append((d.pkg, x, y, rot, d.score))
     clusters: list[list[tuple]] = []
     for p in sorted(pts, key=lambda t: -t[4]):
         for c in clusters:
@@ -85,14 +98,15 @@ def oracle_detections(board: Board, cams: Cameras, vis: np.ndarray, noise_px: fl
         for i, p in enumerate(board.parts):
             if vis[k, i] >= min_pixels:
                 u, v = uv[k, i] + noise_px * rng.standard_normal(2)
-                dets.append(Detection(p.pkg, float(u), float(v), p.rot))
+                ang = image_angle(cams, k, p.x, p.y, PACKAGES[p.pkg].z, p.rot)
+                dets.append(Detection(p.pkg, float(u), float(v), ang))
         out.append(dets)
     return out
 
 
 # ------------------------------------------------------------------------------------------
 class GridDetector(nn.Module):
-    """Per-cell head over frozen DINOv2 patch features: obj(1) + pkg(NPKG) + rot(4) + offset(2)."""
+    """Per-cell head over frozen DINOv2 patch features: obj(1) + pkg(NPKG) + rot(4: cos2t, sin2t, cos t, sin t) + offset(2)."""
 
     def __init__(self, d: int = 384):
         super().__init__()
@@ -105,13 +119,13 @@ class GridDetector(nn.Module):
 
 
 def build_targets(hits_cams_boards, res: int, g: int, device) -> torch.Tensor:
-    """-> (N, 1+1+1+2, g, g): [obj, pkg_id (-1 none), rot, off_u, off_v] per view, from ground truth."""
+    """-> (N, 8, g, g): [obj, pkg_id (-1 none), cos2t, sin2t, cos t, sin t, off_u, off_v] per view (t = image angle)."""
     tgt = []
     for board, cams, vis in hits_cams_boards:
         pts = np.array([[p.x, p.y, PACKAGES[p.pkg].z] for p in board.parts])
         uv, _ = cams.project(pts)
         for k in range(cams.K):
-            t = torch.zeros(5, g, g)
+            t = torch.zeros(8, g, g)
             t[1] = -1
             for i, p in enumerate(board.parts):
                 if vis[k, i] < 4:
@@ -119,7 +133,9 @@ def build_targets(hits_cams_boards, res: int, g: int, device) -> torch.Tensor:
                 u, v = uv[k, i]
                 gx, gy = int(u // PATCH), int(v // PATCH)
                 if 0 <= gx < g and 0 <= gy < g and t[0, gy, gx] == 0:
-                    t[:, gy, gx] = torch.tensor([1, ALL_PACKAGES.index(p.pkg), p.rot, u / PATCH - gx, v / PATCH - gy])
+                    th = image_angle(cams, k, p.x, p.y, PACKAGES[p.pkg].z, p.rot)
+                    t[:, gy, gx] = torch.tensor([1, ALL_PACKAGES.index(p.pkg), np.cos(2 * th), np.sin(2 * th),
+                                                 np.cos(th), np.sin(th), u / PATCH - gx, v / PATCH - gy])
             tgt.append(t)
     return torch.stack(tgt).to(device)
 
@@ -131,10 +147,15 @@ def detector_loss(out: torch.Tensor, tgt: torch.Tensor) -> torch.Tensor:
     if not pos.any():
         return l_obj
     cls = out[:, 1:1 + NPKG].permute(0, 2, 3, 1)[pos]
-    rot = out[:, 1 + NPKG:5 + NPKG].permute(0, 2, 3, 1)[pos]
+    rot = out[:, 1 + NPKG:5 + NPKG].permute(0, 2, 3, 1)[pos].tanh()  # (c2, s2, c1, s1)
     off = out[:, 5 + NPKG:].permute(0, 2, 3, 1)[pos]
-    return (l_obj + F.cross_entropy(cls, tgt[:, 1][pos].long()) + 0.5 * F.cross_entropy(rot, tgt[:, 2][pos].long())
-            + 2.0 * F.l1_loss(off.sigmoid(), tgt[:, 3:5].permute(0, 2, 3, 1)[pos]))
+    t = tgt.permute(0, 2, 3, 1)[pos]  # (P, 8)
+    loss = (l_obj + F.cross_entropy(cls, t[:, 1].long()) + 0.5 * F.l1_loss(rot[:, :2], t[:, 2:4])
+            + 2.0 * F.l1_loss(off.sigmoid(), t[:, 6:8]))
+    pin1 = torch.tensor([PACKAGES[p].texture == 1 for p in ALL_PACKAGES], device=out.device)[t[:, 1].long()]
+    if pin1.any():  # full direction only where a pin-1 dot makes it visible
+        loss = loss + 0.5 * F.l1_loss(rot[pin1][:, 2:], t[pin1][:, 4:6])
+    return loss
 
 
 @torch.no_grad()
@@ -147,8 +168,14 @@ def decode_grid(out: torch.Tensor, thresh: float = 0.5) -> list[list[Detection]]
         dets = []
         for gy, gx in keep[n].nonzero().tolist():
             cls = int(out[n, 1:1 + NPKG, gy, gx].argmax())
-            rot = int(out[n, 1 + NPKG:5 + NPKG, gy, gx].argmax())
+            c2, s2, c1, s1 = out[n, 1 + NPKG:5 + NPKG, gy, gx].tolist()
+            ang = np.arctan2(s2, c2) / 2  # axis, up to 180 degrees
+            if PACKAGES[ALL_PACKAGES[cls]].texture == 1:
+                th1 = np.arctan2(s1, c1)
+                if np.cos(ang + np.pi - th1) > np.cos(ang - th1):
+                    ang += np.pi
             ou, ov = out[n, 5 + NPKG:, gy, gx].sigmoid().tolist()
-            dets.append(Detection(ALL_PACKAGES[cls], (gx + ou) * PATCH, (gy + ov) * PATCH, rot, float(obj[n, gy, gx])))
+            dets.append(Detection(ALL_PACKAGES[cls], (gx + ou) * PATCH, (gy + ov) * PATCH, float(ang),
+                                  float(obj[n, gy, gx])))
         res.append(dets)
     return res

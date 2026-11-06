@@ -1,6 +1,6 @@
 import math
 
-from board2cad.eval.match import Scores, circular_rot_error, match_parts
+from board2cad.eval.match import Scores, circular_rot_error, match_parts, rot_symmetry, sym_rot_error
 from board2cad.schema import Board, Part
 
 
@@ -38,6 +38,12 @@ def test_order_invariance_and_one_to_one():
 
 def test_circular_rotation_error():
     assert circular_rot_error(3, 0) == 90 and circular_rot_error(0, 2) == 180 and circular_rot_error(1, 1) == 0
+
+
+def test_symmetry_aware_rotation_error():
+    assert sym_rot_error(0, 2, rot_symmetry("r0603")) == 0 and sym_rot_error(0, 1, rot_symmetry("r0603")) == 90
+    assert sym_rot_error(0, 2, rot_symmetry("soic8")) == 180
+    assert sym_rot_error(0, 1, rot_symmetry("electrolytic")) == 0
 
 
 def test_f1_counts_and_hidden_recall():

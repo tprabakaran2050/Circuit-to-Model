@@ -2,7 +2,8 @@
 the detector is perfect; otherwise detector errors cannot be separated from placement bugs."""
 import numpy as np
 
-from board2cad.baselines.b1_detect_place import detections_to_board, lift_to_plane, oracle_detections
+from board2cad.baselines.b1_detect_place import (board_rot_from_image, detections_to_board, image_angle,
+                                                  lift_to_plane, oracle_detections)
 from board2cad.eval.match import Scores
 from board2cad.packages import PACKAGES
 from board2cad.synth.generate import generate_board
@@ -19,6 +20,18 @@ def test_lift_inverts_projection():
     for k in range(4):
         x, y = lift_to_plane(cams, k, *uv[k, 0], z)
         assert abs(x - p.x) < 1e-6 and abs(y - p.y) < 1e-6
+
+
+def test_image_angle_round_trip():
+    rng = np.random.default_rng(7)
+    b = generate_board(4)
+    cams = make_cameras(b, rng, 4, 448)
+    for _ in range(20):
+        p = b.parts[int(rng.integers(len(b.parts)))]
+        rot, z = int(rng.integers(4)), PACKAGES[p.pkg].z
+        for k in range(4):
+            assert board_rot_from_image(cams, k, *cams.project(np.array([[p.x, p.y, z]]))[0][k, 0],
+                                        image_angle(cams, k, p.x, p.y, z, rot), z) == rot
 
 
 def test_oracle_detections_reproduce_board():
