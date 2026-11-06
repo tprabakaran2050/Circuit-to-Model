@@ -1,0 +1,19 @@
+# H3 synthetic: B1 trained without appearance randomisation
+train:
+  name: b1_norand
+  n_train: 2000
+  n_val: 64
+  n_test: 128
+  batch_size: 8
+  steps_stage1: 3000
+  steps_stage2: 600
+  eval_every: 1000
+  eval_K: 4
+  k_choices: [1, 2, 4, 8]
+  lr: 0.0003
+  lr_lora: 0.0001
+data:
+  res: 448
+  pose_rot_noise_deg: 1.0
+  pose_trans_noise_mm: 2.0
+  randomize: {lighting: false, glare: false, blur: false, mask_color: false, background: false, noise: false}

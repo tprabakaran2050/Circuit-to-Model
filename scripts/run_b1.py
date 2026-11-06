@@ -21,12 +21,14 @@ from board2cad.synth.generate import split_seeds
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--config", default="configs/base.yaml")
+ap.add_argument("--eval-config", default=None, help="config whose data: section is used for test only")
 ap.add_argument("--steps", type=int, default=3000)
 ap.add_argument("--bs", type=int, default=4)
 ap.add_argument("--out", default="runs/b1")
 a = ap.parse_args()
 
 tc, mc, dc = load_config(a.config)
+dc_eval = load_config(a.eval_config)[2] if a.eval_config else dc
 dev = tc.device
 rng = np.random.default_rng(tc.seed)
 seeds = split_seeds(tc.n_train, tc.n_val, tc.n_test, base_seed=tc.seed)
@@ -60,7 +62,7 @@ results = {}
 for K in (1, 4, 8):
     sc = Scores()
     for i in range(0, len(seeds["test"]), 4):
-        batch = make_batch(seeds["test"][i:i + 4], dc, K, dev, salt=12345, train=False)
+        batch = make_batch(seeds["test"][i:i + 4], dc_eval, K, dev, salt=12345, train=False)
         patches, g, _ = patches_and_targets(batch)
         with torch.no_grad():
             per_img = decode_grid(det(patches, g))
