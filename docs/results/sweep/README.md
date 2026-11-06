@@ -1,3 +1,5 @@
+Gate G1 decision (Opus): every pooling (cls, G=4/8/16) gives val F1 ~0.012 at step 1000, below the 0.05 threshold. Per PLAN.md, Phase 3 is not started; Phase 4 tests a geometric position embedding (each grid token gets the board-plane point its camera ray hits) and bin+residual x,y coordinates, as a 2x2 at G=16 (docs/results/phase4/).
+
 # Pooling sweep (Phase 1)
 
 val = K=4 eval. Last-logged tok_acc/coord/rot_acc are from the last step line (cls: step 3600, stage 2, K=2; G runs: step 1000, stage 1, K=4). Wall time = last "sec" in log.jsonl. Peak VRAM is the highest nvidia-smi sample for the whole GPU (sampled every ~2 min, not per run): 7581 MiB with g4+g8 running together; 5515 MiB with g4 alone.
