@@ -94,7 +94,7 @@ def train(cfg: TrainConfig, model_cfg: ModelConfig, data_cfg: DataConfig, model:
             opt.step()
             step += 1
             if it % cfg.log_every == 0 or it == n_steps - 1:
-                rec = {"step": step, "stage": stage, "K": K, "loss": stats["loss"].item(), **{k: stats[k] for k in ("tok", "coord", "rot", "tok_acc", "rot_acc")},
+                rec = {"step": step, "stage": stage, "K": K, "loss": stats["loss"].item(), **{k: stats[k] for k in ("tok", "coord", "rot", "tok_acc", "rot_acc", "aux", "aux_rec") if k in stats},
                        "sec": time.time() - t0}
                 history.append(rec)
                 logf.write(json.dumps(rec) + "\n"), logf.flush()

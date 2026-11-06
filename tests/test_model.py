@@ -2,6 +2,7 @@ import pytest
 import torch
 
 from board2cad.model.board2cad import Board2CAD, ModelConfig, count_params
+from board2cad.packages import PACKAGES
 from board2cad.synth.dataset import DataConfig, make_batch
 
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
@@ -112,4 +113,30 @@ def test_geo_bins_shapes_and_generate():
     assert torch.isfinite(out["loss"]) and "bin" in out
     out["loss"].backward()
     assert m.geo_proj.weight.grad is not None and m.decoder.head_xbin.weight.grad is not None
+    assert len(m.generate(batch["images"], batch["poses"], max_parts=4)) == 2
+
+
+def test_project_points_matches_cameras():
+    import numpy as np
+    from board2cad.synth.generate import generate_board
+    from board2cad.synth.render import make_cameras
+    res, worst = 448, 0.0
+    for seed in range(3):
+        b = generate_board(seed)
+        cams = make_cameras(b, np.random.default_rng(seed), 8, res)
+        pts = np.array([[p.x, p.y, PACKAGES[p.pkg].z] for p in b.parts])
+        uv, z = Board2CAD.project_points(torch.from_numpy(cams.pose_features())[None], torch.from_numpy(pts)[None], res)
+        ref, zr = cams.project(pts)
+        worst = max(worst, float(np.abs(uv[0].numpy() - ref).max()))
+    print("max projection px error", worst)
+    assert worst < 0.5
+
+
+def test_aux_cells_shapes_backward_generate():
+    m = _model(pool="grid", pool_grid=4, geo_pos=True, aux_cells=1.0).to(DEV)
+    batch = make_batch([1, 2], DataConfig(res=224), 2, DEV)
+    out = m.loss(batch)
+    assert torch.isfinite(out["loss"]) and "aux" in out and 0 <= out["aux_rec"] <= 1
+    out["loss"].backward()
+    assert m.aux_head.weight.grad is not None
     assert len(m.generate(batch["images"], batch["poses"], max_parts=4)) == 2

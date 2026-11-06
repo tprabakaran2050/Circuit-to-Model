@@ -9,6 +9,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from ..packages import ALL_PACKAGES, PACKAGES
 from ..grammar import BOS, EOS, MAX_PARTS, PAD, PKG_OFFSET, VOCAB, allowed_next, targets_to_board
 from .backbone import Backbone
 from .decoder import ProgramDecoder
@@ -33,6 +34,7 @@ class ModelConfig:
     geo_pos: bool = False     # add board-plane ray-hit position embedding to grid tokens
     fov_deg: float = 50.0     # must match make_cameras
     coord_bins: int = 0       # >0: x,y as bin classification + residual
+    aux_cells: float = 0.0    # >0: weight of dense per-cell (object, package) loss on fusion grid tokens
 
 
 class Board2CAD(nn.Module):
@@ -48,6 +50,10 @@ class Board2CAD(nn.Module):
         if cfg.geo_pos:
             assert cfg.pool == "grid", "geo_pos needs pool=grid"
             self.geo_proj = nn.Linear(26, cfg.d)
+        if cfg.aux_cells > 0:
+            assert cfg.pool == "grid", "aux_cells needs pool=grid"
+            self.aux_head = nn.Linear(cfg.d, 1 + len(ALL_PACKAGES))
+            self.register_buffer("pkg_z", torch.tensor([PACKAGES[n].z for n in ALL_PACKAGES], dtype=torch.float32), persistent=False)
 
     # ---- encoding -------------------------------------------------------------------------
     def view_features(self, images: torch.Tensor) -> torch.Tensor:
@@ -67,6 +73,18 @@ class Board2CAD(nn.Module):
                 grid = F.adaptive_avg_pool2d(grid.float(), self.cfg.pool_grid).flatten(2).transpose(1, 2)
                 outs.append(torch.cat([cls[:, None], grid.to(cls.dtype)], 1))
         return torch.cat(outs).reshape(B, K, self.tokens_per_view, -1)
+
+    @staticmethod
+    def project_points(poses: torch.Tensor, pts_mm: torch.Tensor, res: int, fov_deg: float = 50.0):
+        """poses (B,K,12), pts (B,N,3) board frame mm -> pixels (B,K,N,2), camera depth (B,K,N)."""
+        c = res / 2
+        f = c / math.tan(math.radians(fov_deg) / 2)
+        poses = poses.float()
+        R, C = poses[..., :9].reshape(*poses.shape[:2], 3, 3), poses[..., 9:] * 150.0
+        pc = torch.einsum("bkij,bknj->bkni", R, pts_mm.float()[:, None] - C[:, :, None])
+        z = pc[..., 2]
+        zs = torch.where(z.abs() < 1e-6, torch.full_like(z, 1e-6), z)
+        return torch.stack([f * pc[..., 0] / zs + c, f * pc[..., 1] / zs + c], -1), z
 
     def lift_grid(self, poses: torch.Tensor, res: int) -> torch.Tensor:
         """Board-plane (z=0) hit point in mm of each grid-cell centre ray: (B,K,G*G,2)."""
@@ -90,6 +108,34 @@ class Board2CAD(nn.Module):
         e = torch.cat([xy, a.sin().flatten(-2), a.cos().flatten(-2)], -1)  # 2+12+12 = 26
         return self.geo_proj(e)
 
+    def _aux_loss(self, memory, batch):
+        """Dense supervision: grid cell containing a projected part centre -> object + package class."""
+        tokens, coords, kind, poses = batch["tokens"], batch["coords"], batch["kind"], batch["poses"]
+        B, K = poses.shape[:2]
+        G, res = self.cfg.pool_grid, batch["images"].shape[-1]
+        T = 1 + G * G
+        logit = self.aux_head(memory.reshape(B, K, T, -1)[:, :, 1:]).float()  # (B,K,G*G,1+NPKG)
+        W, L = coords[:, 1, 0] * 120, coords[:, 1, 1] * 120
+        part = kind == 2
+        pkg = (tokens - PKG_OFFSET).clamp(0, len(ALL_PACKAGES) - 1)
+        pts = torch.stack([coords[..., 0] * W[:, None], coords[..., 1] * L[:, None], self.pkg_z[pkg]], -1)
+        uv, z = self.project_points(poses, pts, res, self.cfg.fov_deg)  # (B,K,N,2)
+        ok = part[:, None] & (z > 0) & (uv >= 0).all(-1) & (uv < res).all(-1)
+        ij = (uv * G / res).floor().long().clamp(0, G - 1)
+        flat = ij[..., 1] * G + ij[..., 0]  # uv = (u, v): row i from v, col j from u
+        bi, ki, ni = ok.nonzero(as_tuple=True)
+        idx = (bi * K + ki) * (G * G) + flat[bi, ki, ni]
+        obj = torch.zeros(B * K * G * G, device=memory.device)
+        cls = torch.zeros(B * K * G * G, dtype=torch.long, device=memory.device)
+        obj[idx] = 1.0
+        cls[idx] = pkg[bi, ni]
+        lg = logit.reshape(-1, logit.shape[-1])
+        l_obj = F.binary_cross_entropy_with_logits(lg[:, 0], obj, pos_weight=torch.tensor(10.0, device=obj.device))
+        pos = obj > 0
+        l_cls = F.cross_entropy(lg[pos, 1:], cls[pos]) if pos.any() else lg.sum() * 0
+        rec = (lg[pos, 0] > 0).float().mean().item() if pos.any() else 0.0
+        return l_obj + l_cls, rec
+
     def encode(self, images, poses):
         feats = self.view_features(images).to(poses.dtype)
         if self.cfg.geo_pos:
@@ -111,7 +157,8 @@ class Board2CAD(nn.Module):
 
     def loss(self, batch: dict, w_coord: float = 0.5, w_rot: float = 0.25) -> dict:
         tokens, coords, rot, kind = batch["tokens"], batch["coords"], batch["rot"], batch["kind"]
-        logits, cpred, rlog, bins = self(batch["images"], batch["poses"], tokens, coords, rot, kind)
+        memory = self.encode(batch["images"], batch["poses"])
+        logits, cpred, rlog, bins = self.decoder(tokens, self._shifted_inputs(coords, rot, kind), memory)
         l_tok = F.cross_entropy(logits[:, :-1].reshape(-1, VOCAB).float(), tokens[:, 1:].reshape(-1), ignore_index=PAD)
         sel = kind > 0
         l_coord = (cpred[sel].float() - coords[sel]).abs().mean() if sel.any() else logits.sum() * 0
@@ -131,12 +178,17 @@ class Board2CAD(nn.Module):
             wh = (cpred[sel][:, 2:].float() - coords[sel][:, 2:]).abs().sum()
             l_coord = ((res - q).abs().sum() + wh) / (4 * len(t))
         total = l_tok + w_coord * l_coord + w_rot * l_rot + 0.5 * l_bin
+        extra = {}
+        if self.cfg.aux_cells > 0:
+            l_aux, rec = self._aux_loss(memory, batch)
+            total = total + self.cfg.aux_cells * l_aux
+            extra = {"aux": l_aux.item(), "aux_rec": rec}
         with torch.no_grad():
             m = tokens[:, 1:] != PAD
             acc = ((logits[:, :-1].argmax(-1) == tokens[:, 1:]) & m).sum().item() / max(m.sum().item(), 1)
             racc = (rlog[part].argmax(-1) == rot[part]).float().mean().item() if part.any() else 0.0
         return {"loss": total, "tok": l_tok.item(), "coord": l_dec.item(), "bin": l_bin.item(), "rot": l_rot.item(),
-                "tok_acc": acc, "rot_acc": racc}
+                "tok_acc": acc, "rot_acc": racc, **extra}
 
     # ---- decoding --------------------------------------------------------------------------
     @torch.no_grad()
@@ -203,6 +255,8 @@ def count_params(model: Board2CAD) -> dict:
         heads += n(list(d.head_xbin.parameters()) + list(d.head_ybin.parameters()))
     if hasattr(model, "geo_proj"):
         heads += n(model.geo_proj.parameters())
+    if hasattr(model, "aux_head"):
+        heads += n(model.aux_head.parameters())
     emb_dec = n(list(d.tok_emb.parameters()) + list(d.pos_emb.parameters()) + list(d.coord_in.parameters()))
     emb_fus = n(list(model.fusion.pose_proj.parameters()) + list(model.fusion.view_emb.parameters()))
     if model.fusion.tok_pos is not None:
