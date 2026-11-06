@@ -1,0 +1,21 @@
+# Phase 1 sweep: short stage-1 run, grid G
+train:
+  name: sweep_g4
+  n_train: 2000
+  n_val: 64
+  n_test: 128
+  batch_size: 8
+  steps_stage1: 1000
+  steps_stage2: 0
+  eval_every: 500
+  eval_K: 4
+  k_choices: [1, 2, 4, 8]
+  lr: 0.0003
+  lr_lora: 0.0001
+data:
+  res: 448
+  pose_rot_noise_deg: 1.0
+  pose_trans_noise_mm: 2.0
+model:
+  pool: grid
+  pool_grid: 4

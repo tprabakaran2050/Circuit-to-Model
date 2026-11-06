@@ -57,3 +57,15 @@ def test_generate_returns_boards():
     boards = m.generate(batch["images"], batch["poses"], max_parts=6)
     assert len(boards) == 2
     assert all(b is None or len(b.parts) <= 6 for b in boards)
+
+
+@pytest.mark.parametrize("G", [4, 16])
+def test_grid_pooling_shapes_and_generate(G):
+    m = _model(pool="grid", pool_grid=G).to(DEV)
+    batch = make_batch([1, 2], DataConfig(res=224), 2, DEV)
+    assert m.view_features(batch["images"].to(DEV)).shape == (2, 2, 1 + G * G, 384)
+    out = m.loss(batch)
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    assert m.fusion.tok_pos.grad is not None
+    assert len(m.generate(batch["images"], batch["poses"], max_parts=4)) == 2

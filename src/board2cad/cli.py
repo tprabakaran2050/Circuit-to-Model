@@ -64,6 +64,9 @@ def cmd_eval(a):
     seeds = split_seeds(tc.n_train, tc.n_val, tc.n_test, base_seed=tc.seed)[a.split]
     res = {K: evaluate(model, seeds, dc, K, dev, check_cadquery=a.cadquery) for K in a.K}
     print(json.dumps(res, indent=1))
+    if a.out:
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.out).write_text(json.dumps(res, indent=1))
 
 
 def main():
@@ -73,7 +76,7 @@ def main():
     t = sub.add_parser("train"); t.add_argument("--config"); t.add_argument("--name"); t.set_defaults(f=cmd_train)
     e = sub.add_parser("eval"); e.add_argument("--config"); e.add_argument("--checkpoint", required=True)
     e.add_argument("--split", default="test"); e.add_argument("--K", type=int, nargs="+", default=[1, 4, 8])
-    e.add_argument("--cadquery", action="store_true"); e.set_defaults(f=cmd_eval)
+    e.add_argument("--cadquery", action="store_true"); e.add_argument("--out"); e.set_defaults(f=cmd_eval)
     a = p.parse_args()
     a.f(a)
 
