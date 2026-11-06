@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from ..packages import PACKAGES
 from ..schema import Board
 
 TOL_MM = 2.0
@@ -16,6 +17,18 @@ def circular_rot_error(a: int, b: int) -> float:
     """Rotation error in degrees between two rotation classes (0..3), circular."""
     d = (a - b) % 4
     return 90.0 * min(d, 4 - d)
+
+
+def rot_symmetry(pkg: str) -> int:
+    """How many of the 4 rotation classes look identical for this package."""
+    s = PACKAGES[pkg]
+    if s.texture == 1:
+        return 1
+    return 4 if abs(s.w - s.h) < 0.05 else 2
+
+
+def sym_rot_error(a: int, b: int, sym: int) -> float:
+    return min(circular_rot_error(a, (b + k * 4 // sym) % 4) for k in range(sym))
 
 
 def match_parts(pred: Board, gt: Board, tol: float = TOL_MM) -> list[tuple[int, int]]:
@@ -40,6 +53,7 @@ class Scores:
     center_err: list = field(default_factory=list)
     rot_err: list = field(default_factory=list)
     size_err: list = field(default_factory=list)
+    rot_err_sym: list = field(default_factory=list)
     hidden_total: int = 0
     hidden_hit: int = 0
     boards: int = 0
@@ -63,6 +77,7 @@ class Scores:
             matched_gt.add(j)
             self.center_err.append(float(np.hypot(p.x - g.x, p.y - g.y)))
             self.rot_err.append(circular_rot_error(p.rot, g.rot))
+            self.rot_err_sym.append(sym_rot_error(p.rot, g.rot, rot_symmetry(g.pkg)))
             self.size_err.append((abs(p.w - g.w) + abs(p.h - g.h)) / 2)
         if hidden is not None:
             self.hidden_total += int(hidden.sum())
@@ -75,6 +90,7 @@ class Scores:
         return {
             "precision": prec, "recall": rec, "f1": 2 * prec * rec / max(prec + rec, 1e-9),
             "center_err_mm": mean(self.center_err), "rot_err_deg": mean(self.rot_err),
+            "rot_err_sym_deg": mean(self.rot_err_sym),
             "size_err_mm": mean(self.size_err),
             "exec_rate": self.executable / max(self.boards, 1),
             "hidden_recall": self.hidden_hit / self.hidden_total if self.hidden_total else float("nan"),
