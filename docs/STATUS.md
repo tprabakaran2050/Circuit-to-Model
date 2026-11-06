@@ -33,10 +33,16 @@ B1 (grid detector, 2500 steps, `runs/b1/results.json`):
 - F1 rises from K=1 to K=4 (hypothesis 2 direction), flat at 8. Precision falls with K (duplicate/cluster errors at merge radius 2mm).
 - Rotation error ~90 deg = chance for 4 classes: the B1 detector does not learn rotation (symmetric passives are ambiguous; ICs need pin-1 cue). Fix before claiming a fair baseline.
 
-Board2CAD main run (`configs/base.yaml`, 2000 train boards, 3000+600 steps): at the time of writing, still running on the first machine.
-Val F1 (K=4) was **0.011 at step 1000 and 0.009 at step 2000**; teacher-forced token accuracy ~0.5, rot acc ~0.5, coord L1 ~0.08.
-**Interpretation: with one pooled CLS token per view the model does not recover part layout; it only learns the package prior.**
-This is the key open problem. Final numbers for stage 1/2 go in `runs/base/` (gitignored); copy the values here when available.
+Board2CAD main run (`configs/base.yaml`, 2000 train boards, 3000+600 steps, finished; test split, 128 boards):
+| K | precision | recall | F1 | centre err mm | rot err deg | exec | sec/board |
+|---|---|---|---|---|---|---|---|
+| 1 | 0.010 | 0.013 | 0.011 | 1.24 | 67.5 | 1.0 | 0.058 |
+| 4 | 0.014 | 0.017 | 0.015 | 1.30 | 88.1 | 1.0 | 0.059 |
+| 8 | 0.013 | 0.016 | 0.014 | 1.24 | 76.0 | 1.0 | 0.056 |
+Final train stats: token acc ~0.59, rot acc ~0.54, coord L1 ~0.077. Val F1 (K=4) was flat at ~0.01 from step 1000 to 3000, and stage-2 LoRA did not help.
+**Interpretation: with one pooled CLS token per view the model does not recover part layout; it only learns the package prior.** Executable-program rate is 1.0 (grammar mask works), but that is not accuracy.
+Centre error is computed only over the ~1% of matches, so it is not meaningful on its own.
+This is the key open problem (H1 currently fails: B1 F1 0.58 vs 0.014). Checkpoints live in `runs/base/` (gitignored, on machine A only).
 
 ## Known issues / risks
 1. Single pooled token per view is probably too coarse for 2 mm accuracy. First thing to try: `model.pool: grid` (cls + 4x4 patches, 17 tokens/view), then finer grid (8x8) or cross-attending to all patch tokens.
@@ -48,7 +54,7 @@ This is the key open problem. Final numbers for stage 1/2 go in `runs/base/` (gi
 7. CRLF/LF warnings on Windows are harmless.
 
 ## Next steps (ordered)
-1. Finish reading the main run; record numbers here.
+1. (done) main run recorded above.
 2. Run the `pool: grid` ablation (HANDOFF task A) and compare against B1 at K=1/4/8.
 3. Fix B1 rotation (add pin-1/texture-aware rot loss, or evaluate B1 without rotation credit) so the baseline is fair.
 4. If grid pooling still fails: cross-attention over all 1024 patch tokens per view (memory grows; use K<=4 + gradient accumulation).

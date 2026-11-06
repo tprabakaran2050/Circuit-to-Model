@@ -17,7 +17,7 @@ trains but does NOT localise parts (val F1 ~0.01), only learns the package prior
 issue is capacity/representation of one token per view, not a plumbing bug. First thing to try: `model.pool: grid`. No real-board work has started. See STATUS.md.
 
 ## Where we left off / what is running
-- Machine A (Windows, RTX 5080) was finishing `runs/base` (configs/base.yaml, 3000+600 steps). Its results are not in git (runs/ is ignored). If you are a fresh agent with no `runs/`, just re-run what you need.
+- Machine A (Windows, RTX 5080) finished `runs/base` (configs/base.yaml, 3000+600 steps): test F1 0.011/0.015/0.014 for K=1/4/8 (table in STATUS.md). Checkpoints are not in git (runs/ ignored).
 - Machine B should do HANDOFF.md tasks A-D. Task A (grid pooling) is the priority.
 - When you finish something: update STATUS.md tables, tick HANDOFF tasks, update this section, commit, push.
 
