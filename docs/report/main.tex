@@ -22,7 +22,7 @@ Georgia Institute of Technology}
 \textbf{Scope, inputs/outputs, training conditions.} Only public-release boards are in scope, and the output is geometry only, not a full design. Supervision is fully synthetic: a procedural generator makes a board from a seed, our GPU ray caster renders it from a ring of cameras, and labels are exact by construction (no manual labelling). The model is a frozen DINOv2 ViT-S/14 (later LoRA-adapted), a 4-layer transformer that fuses views, and a 6-layer transformer decoder. The loss is token cross-entropy $+\,0.5\,L_1$(coordinates) $+\,0.25$ rotation cross-entropy. Fig.~\ref{fig:teaser} shows one test board and its program.
 \textbf{Status in one sentence:} generator, builder, B1 and the end-to-end model are implemented and tested; B1 reaches test F1 0.578 at $K=4$, but the joint model does not yet localise parts (F1 0.015), so we report this honestly and plan a fix.
 
-\begin{figure}[t]
+\begin{figure}[h!]
 \centering
 \includegraphics[width=\linewidth]{figures/teaser.png}
 \caption{Teaser. Four randomised synthetic views ($K=4$) of one test board (seed 8508, 6 parts), its ground-truth top-down layout, and the first lines of its parts program. The model must map the views (plus poses) to the program.}
@@ -75,7 +75,7 @@ Georgia Institute of Technology}
 \centering\small
 \caption{Test split (128 boards, full randomisation). Board2CAD rows: base run, CLS token per view (STATUS.md). Rot = rotation error (deg); sym = symmetry-aware; old = B1 before the image-space fix. no-rand = B1 trained without appearance randomisation, tested on the same randomised images (H3, synthetic half).}
 \label{tab:b1}
-\begin{tabular}{llcccccccc}
+\begin{tabular}{llccccccc}
 \toprule
 Method & $K$ & Prec. & Rec. & F1 & Ctr (mm) & Rot & Rot sym & Rot old \\
 \midrule
@@ -98,9 +98,9 @@ Board2CAD & 8 & 0.013 & 0.016 & 0.014 & 1.24 & 76.00 & n/a & n/a \\
 
 \begin{table}[t]
 \centering\small
-\caption{Diagnostic study. Val F1 at the final validation point, $K=4$, 64 val boards, single seed. Coord L1 = mean of the last 10 training steps (normalised units). $G\times G$ = pooled patch grid, tokens per view = $G^2{+}1$. Aux F1 = per-cell detection F1 of the auxiliary head, mean of first 10 $\to$ last 10 training steps.}
+\caption{Diagnostic study. Val F1 at the final validation point, $K=4$, 64 val boards, single seed. Coord L1 = mean of the last 10 training steps (normalised units). $G\times G$ = pooled patch grid, tokens per view = $G^2{+}1$.}
 \label{tab:diag}
-\begin{tabular}{lccccc}
+\begin{tabular}{lcccc}
 \toprule
 Variant & Tokens/view & Steps & Val F1 & Coord L1 \\
 \midrule
@@ -133,9 +133,9 @@ aux on pre-fusion features ($G{=}16$) & 257 & 2000 & 0.010 & 0.078 \\
 \end{figure}
 
 \section{Next Steps}
-\textbf{Timeline.} \emph{Nov 6--17: fix localisation.} The diagnostics show detection is learnable but the decoder does not use it, so the fix targets the decoder. Two options, in order: (a) hybrid, conditioning the decoder on detections as input tokens so it only refines, orders and completes (keeps the joint-context hypothesis testable); (b) DETR-style set prediction with Hungarian loss instead of sorted autoregression, plus longer training (all runs so far $\le$3600 steps). \emph{Nov 18: real-board evaluation.} Pick 8--10 open-source KiCad boards, write a KiCad-to-parts-program converter for ground truth, capture phone video with ArUco markers for camera poses and match the phone field of view; report real results separately from synthetic. \emph{Nov 19--Dec 4: ablations and report.} Views $\{1,4,8\}$, frozen vs.\ LoRA, pose on/off, each randomisation factor, 3 seeds.
+\textbf{Timeline.} \emph{Nov 6--17: fix localisation.} The diagnostics show detection is learnable but the decoder does not use it, so the fix targets the decoder. Two options, in order: (a) hybrid, conditioning the decoder on detections as input tokens so it only refines, orders and completes (keeps the joint-context hypothesis testable); (b) DETR-style set prediction with Hungarian loss instead of sorted autoregression, plus longer training (all runs so far $\le$3600 steps). \textbf{Goal and overfitting control.} The goal for the next phase is to raise the joint model's accuracy to at least B1's (F1 $\ge$ 0.578 at $K=4$) without overfitting: checkpoints are selected on validation F1 only, the gap between F1 on a held-out subset of training boards and validation F1 is tracked at every evaluation, the number of distinct training layouts is increased beyond 2000 while keeping the validation and test seeds fixed, the test split is used only for final numbers, and every reported result is averaged over 3 seeds. \emph{Nov 18: real-board evaluation.} Pick 8--10 open-source KiCad boards, write a KiCad-to-parts-program converter for ground truth, capture phone video with ArUco markers for camera poses and match the phone field of view; report real results separately from synthetic. \emph{Nov 19--Dec 4: ablations and report.} Views $\{1,4,8\}$, frozen vs.\ LoRA, pose on/off, each randomisation factor, 3 seeds.
 
-\textbf{Challenges and mitigations.} (1) Joint model may still not localise: fall back to the hybrid, which at minimum matches B1 by construction and lets us still compare joint context against detection only. (2) Real-photo pose error and lighting: ArUco calibration, noise augmentation (already 1$^\circ$/2\,mm), appearance randomisation. (3) Small validation set and single seed: more boards and 3 seeds before claims. (4) Compute: 8-view batches are memory-heavy, so use gradient accumulation and $K\le4$ for training.
+\textbf{Challenges and mitigations.} (1) Joint model may still not localise: fall back to the hybrid, which at minimum matches B1 by construction and lets us still compare joint context against detection only. (2) Real-photo pose error and lighting: ArUco calibration, noise augmentation (already 1$^\circ$/2\,mm), appearance randomisation. (3) Small validation set and single seed: see the overfitting controls above. (4) Compute: 8-view batches are memory-heavy, so use gradient accumulation and $K\le4$ for training.
 
 \textbf{Success criteria.} Synthetic: joint or hybrid model F1 $\ge$ B1 at $K=4$ (0.578) with executable rate 1.0; H2 curve reported for both methods. Real: F1 reported on at least 8 boards, separately from synthetic, with the sim-to-real drop compared with and without randomisation (H3).
 
@@ -144,7 +144,7 @@ aux on pre-fusion features ($G{=}16$) & 257 & 2000 & 0.010 & 0.078 \\
 
 \clearpage
 \appendix
-\section{Appendix: figures}
+\section{Appendix}
 \begin{figure}[h]
 \centering
 \includegraphics[width=0.7\linewidth]{figures/val_curves.png}
