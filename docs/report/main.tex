@@ -1,0 +1,147 @@
+\documentclass{article} % For LaTeX2e
+\usepackage{iclr2025_conference,times}
+\input{math_commands.tex}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+
+\title{Board2CAD: Multi-View Images to Editable Parts Programs for Printed Circuit Boards}
+\author{Adinay Khatri \& Tejessrihari Prabakaran \\
+Georgia Institute of Technology}
+
+\iclrfinalcopy
+\begin{document}
+\maketitle
+
+\section{Introduction}
+\textbf{Problem and goal.} Given $K\in\{1,\dots,8\}$ RGB views (448$\times$448) of a printed circuit board (PCB) with known camera poses, Board2CAD outputs a short \emph{parts program}: one line \texttt{board(W,L)} and one line \texttt{part(pkg,x,y,rot,w,h)} per component. A CadQuery script executes the program into an editable parametric model and a STEP file. Editable CAD of a physical board matters for enclosure design, repair, and reverse engineering for hardware assurance, where a triangle mesh is not editable and carries no part identities. Our research question: does predicting the \emph{whole} board jointly (an autoregressive program decoder with multi-view context, which could exploit regularities such as rows of identical resistors) beat a detect-then-place pipeline (baseline B1)?
+
+\textbf{Scope, inputs/outputs, training conditions.} Only public-release boards are in scope, and the output is geometry only, not a full design. Supervision is fully synthetic: a procedural generator makes a board from a seed, our GPU ray caster renders it from a ring of cameras, and labels are exact by construction (no manual labelling). The model is a frozen DINOv2 ViT-S/14 (later LoRA-adapted), a 4-layer transformer that fuses views, and a 6-layer transformer decoder. The loss is token cross-entropy $+\,0.5\,L_1$(coordinates) $+\,0.25$ rotation cross-entropy. Fig.~\ref{fig:teaser} shows one test board and its program.
+\textbf{Status in one sentence:} generator, builder, B1 and the end-to-end model are implemented and tested; B1 reaches test F1 0.578 at $K=4$, but the joint model does not yet localise parts (F1 0.015), so we report this honestly and plan a fix.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/teaser.png}
+\caption{Teaser. Four randomised synthetic views ($K=4$) of one test board (seed 8508, 6 parts), its ground-truth top-down layout, and the first lines of its parts program. The model must map the views (plus poses) to the program.}
+\label{fig:teaser}
+\end{figure}
+
+\section{Related Work}
+\textbf{Sequence models for objects and CAD.} Pix2seq~\citep{chen2022pix2seq} casts detection as generating a token sequence; our decoder does the same with parts as tokens, in a fixed canonical order. DeepCAD~\citep{wu2021deepcad} models CAD as command sequences; our program is a much smaller CAD sequence, but conditioned on images. The decoder is a standard Transformer~\citep{vaswani2017attention}. \textbf{Set prediction.} DETR~\citep{carion2020detr} predicts a set with Hungarian matching; we use Hungarian matching~\citep{kuhn1955hungarian} for evaluation, and DETR's reported slow convergence is a relevant warning for our failure to localise (Sec.~\ref{sec:res}). \textbf{Multi-view geometry.} PETR~\citep{liu2022petr} and DETR3D~\citep{wang2021detr3d} make queries or features camera-aware via 3D position embeddings or 3D-to-2D projection; our \texttt{geo\_pos} variant embeds, per image token, the board-plane point its camera ray hits, in the same spirit. \textbf{Backbone and adaptation.} DINOv2~\citep{oquab2023dinov2} supplies frozen patch features, adapted with LoRA~\citep{hu2022lora} in stage 2. \textbf{Sim-to-real and data.} Domain randomisation~\citep{tobin2017domain} motivates H3. Real PCB image datasets with component annotations, FICS-PCB~\citep{lu2020fics} and FPIC~\citep{jessurun2023fpic}, inform our package taxonomy and planned real evaluation; they provide images, not editable CAD programs or camera poses for our setup, so we generate our own synthetic data (Sec.~\ref{sec:data}) and will build a small real set ourselves.
+
+\section{Problem Decomposition and Technical Approach}
+\textbf{Formulation.} A board is the sequence \texttt{BOS BOARD pkg$_1\dots$pkg$_N$ EOS} over a 17-symbol vocabulary (PAD, BOS, EOS, BOARD, 12 package types plus a box fallback). Each token carries numbers: at \texttt{BOARD}, $W/120$ and $L/120$; at each part, $x/W$, $y/L$, $w/32$, $h/32$ and a 4-way rotation class. Parts are sorted by $(y,x)$. A grammar mask (after BOS only BOARD, after BOARD a package, after a package a package or EOS, at most 40 parts) makes every decoded program parseable (executable rate 1.0).
+
+\textbf{Data.} The generator maps a seed to a board of 40--120\,mm with 5--40 parts (12 package types plus box; 35\% of boards place rows of 2--6 identical parts; no overlaps, edge margin). The renderer casts one ray per pixel against boxes (exact occlusion) from an 8-camera ring, elevation 45--85$^\circ$, 50$^\circ$ field of view, random spin. Appearance randomisation toggles six factors: \texttt{lighting}, \texttt{glare}, \texttt{blur}, \texttt{mask\_color}, \texttt{background}, \texttt{noise}. Training adds camera-pose noise (1$^\circ$, 2\,mm). Images are never stored; each training step renders a fresh batch.
+
+\textbf{Model (Fig.~\ref{fig:arch}).} DINOv2 ViT-S/14 is frozen in stage 1 and adapted with LoRA (rank 8) in stage 2. Per view we use the CLS token (the proposal) or, in variants, a $G\times G$ grid of pooled patch tokens. A linear layer maps the 12-d pose to the model width (384), added together with a view-index embedding; a 4-layer fusion encoder lets all tokens of all views attend to each other. A 6-layer decoder (6 heads, feed-forward 1536, dropout 0.1) with causal self-attention and cross-attention to the fused memory has three heads: next token, the four numbers, and rotation. Hidden state $j$ predicts token $j{+}1$ and the numbers/rotation of token $j$; the previous token's numbers are fed back. Parameters: LoRA 0.147M, fusion 7.099M, decoder 14.200M, embeddings and heads 0.092M; trainable 21.539M, total 43.595M (frozen backbone 22.057M).
+
+\begin{figure}[t]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[node distance=5mm, every node/.style={font=\footnotesize},
+ blk/.style={draw, rounded corners, align=center, minimum height=9mm, inner sep=3pt}, >=Stealth]
+\node[blk] (v) {$K$ views\\(448$^2$)};
+\node[blk, right=of v] (b) {DINOv2\\+ LoRA};
+\node[blk, right=of b] (t) {tokens\\+ pose\\+ view id};
+\node[blk, right=of t] (f) {fusion\\encoder (4)};
+\node[blk, right=of f] (d) {AR decoder (6)\\+ grammar mask};
+\node[blk, right=of d] (p) {parts\\program};
+\node[blk, right=of p] (c) {CadQuery\\$\to$ STEP};
+\foreach \a/\b in {v/b,b/t,t/f,f/d,d/p,p/c} \draw[->] (\a) -- (\b);
+\end{tikzpicture}}
+\caption{Board2CAD pipeline. B1 replaces the fusion encoder and decoder by a per-cell conv head, lifting to the board plane and merging.}
+\label{fig:arch}
+\end{figure}
+
+\textbf{Training.} AdamW (weight decay 0.01), 50 warm-up steps then cosine decay, peak lr $3\!\times\!10^{-4}$ (stage 2 LoRA: $1\!\times\!10^{-4}$), bf16 autocast, gradient clipping at 1.0, batch size 8, $K$ sampled from $\{1,2,4,8\}$ per step, teacher forcing, 2000 training boards. The base run uses 3000 stage-1 plus 600 stage-2 steps.
+
+\textbf{Hypotheses.}
+\textbf{H1} (independent variable: method, joint decoder vs.\ B1; dependent: part F1). With identical synthetic train/test splits, backbone and metrics, the joint autoregressive decoder achieves higher part-level F1 (type match, centre within 2\,mm, Hungarian matching) than B1 at $K=1,4,8$.
+\textbf{H2} (independent: number of views $K\in\{1,4,8\}$, same trained model; dependent: F1, also on parts occluded in single views). F1 increases monotonically with $K$, with the largest gain on parts occluded in single views.
+\textbf{H3} (independent: training with vs.\ without appearance randomisation; dependent: drop in F1 from randomised synthetic test images to real photographs; controls: steps, data). Randomisation shrinks that drop. At this milestone we can only test the synthetic half (train with/without randomisation, test on randomised synthetic images). H4 (render-and-compare refinement) is a stretch goal.
+
+\textbf{Evaluation.} Splits come from \texttt{split\_seeds}(2000, 64, 128, seed 0) with no overlap (tested); test cameras are fixed (salt 12345). Predicted and true parts are matched by Hungarian assignment on (type, centre); a match is correct iff the type agrees and the centre is within 2\,mm. We report precision, recall, F1, centre error (mm), rotation error (deg, circular), symmetry-aware rotation error (0/180$^\circ$ equivalent for 2-fold symmetric parts, all rotations equivalent for square unmarked parts), size error, executable rate and seconds per board. Single seed; the validation set (64 boards) is small, so differences of $\sim$0.01 F1 are noise.
+
+\section{Experiments and Results}\label{sec:res}
+\textbf{Dataset pipeline.}\label{sec:data} Data are synthetic and unlimited; rendering takes about 25\,ms per board (8 views, 448\,px) on an RTX 5080. 43 tests (42 default plus 1 slow) check the pipeline, among them: text round trip of 1000 boards and constrained decoding always parsing, STEP export, generator constraints and no split leakage, camera calibration against the object-id map, occlusion existing, randomisation changing pixels, Hungarian match rules, and an oracle B1 (perfect detections) recovering parts with precision 1.0, recall $>$0.95 and centre error $<$0.05\,mm at 448\,px, so placement geometry is exact.
+
+\textbf{Baseline B1 (detect-then-place).} A small conv head on the frozen DINOv2 patch grid predicts, per 14\,px cell, objectness, package type, rotation and a sub-cell offset. Detections are lifted to the board plane with the known camera, merged across views (same type, within 2\,mm), and given the catalogue size. It is a natural baseline since it uses the same backbone, poses and metric, differing only in not decoding jointly. B1's first version had rotation error near chance ($\sim$90$^\circ$) because cameras spin around the board, so rotation in the image frame is not constant in the board frame. We now predict rotation in image space (cos/sin of 2$\theta$ and $\theta$) and convert it with the camera. Table~\ref{tab:b1} gives test results (128 boards, 2500 training steps); old rotation error is in the last column.
+
+\begin{table}[t]
+\centering\small
+\caption{Test split (128 boards, full randomisation). Board2CAD rows: base run, CLS token per view (STATUS.md). Rot = rotation error (deg); sym = symmetry-aware; old = B1 before the image-space fix.}
+\label{tab:b1}
+\begin{tabular}{llcccccccc}
+\toprule
+Method & $K$ & Prec. & Rec. & F1 & Ctr (mm) & Rot & Rot sym & Rot old \\
+\midrule
+B1 & 1 & 0.675 & 0.355 & 0.465 & 0.84 & 78.15 & 23.70 & 89.73 \\
+B1 & 4 & 0.542 & 0.620 & 0.578 & 0.78 & 72.38 & 25.65 & 86.16 \\
+B1 & 8 & 0.468 & 0.730 & 0.570 & 0.73 & 77.46 & 24.06 & 89.13 \\
+\midrule
+Board2CAD & 1 & 0.010 & 0.013 & 0.011 & 1.24 & 67.50 & n/a & n/a \\
+Board2CAD & 4 & 0.014 & 0.017 & 0.015 & 1.30 & 88.10 & n/a & n/a \\
+Board2CAD & 8 & 0.013 & 0.016 & 0.014 & 1.24 & 76.00 & n/a & n/a \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Our method: diagnostic study.} The base model (one CLS token per view) learns only the package prior (token accuracy $\sim$0.59, F1 0.015 at $K=4$). A sanity check shows the pipeline can learn: on 16 boards without randomisation (600 steps) teacher-forced token and rotation accuracy reach 1.0 and free-running decoding gets F1 0.74, so the failure is capacity or representation, not plumbing. We then tried, one change at a time, richer spatial tokens, camera-ray position embeddings (geo), binned coordinates (64 bins plus residual) and a dense auxiliary per-cell objectness/package loss on the fusion tokens (weight 1.0, positive weight 10). Table~\ref{tab:diag} and Fig.~\ref{fig:val} (appendix) summarise them.
+
+\begin{table}[t]
+\centering\small
+\caption{Diagnostic study. Val F1 at the final validation point, $K=4$, 64 val boards, single seed. Coord L1 = mean of the last 10 training steps (normalised units). $G\times G$ = pooled patch grid, tokens per view = $G^2{+}1$. Phase 5b variants (aux before fusion, B1 without randomisation) are not yet run.}
+\label{tab:diag}
+\begin{tabular}{lccccc}
+\toprule
+Variant & Tokens/view & Steps & Val F1 & Coord L1 \\
+\midrule
+CLS only (base; test F1 0.015) & 1 & 3600 & 0.008 & 0.080 \\
+Grid $G{=}4$ & 17 & 1000 & 0.012 & 0.081 \\
+Grid $G{=}8$ & 65 & 1000 & 0.011 & 0.082 \\
+Grid $G{=}16$ & 257 & 1000 & 0.012 & 0.082 \\
+\midrule
+$G{=}16$ (2000-step rerun) & 257 & 2000 & 0.009 & 0.081 \\
+\ \ + geo position embedding & 257 & 2000 & 0.009 & 0.077 \\
+\ \ + binned coords & 257 & 2000 & 0.005 & 0.088 \\
+\ \ + geo + bins & 257 & 2000 & 0.010 & 0.085 \\
+\midrule
++ dense aux loss, $G{=}16$ & 257 & 2000 & 0.016 & 0.078 \\
++ dense aux loss, $G{=}32$ & 1025 & 2000 & 0.020 & 0.078 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Interpretation.} Joint decoding does not yet localise parts: F1 is 0.005--0.020 against 0.578 for B1 at $K=4$, and coordinate L1 stays near 0.08 across all variants, consistent with predicting from sequence position and package prior rather than from image evidence. Spatial tokens, camera-ray embeddings, binned coordinates and dense per-cell supervision did not change this within 1000--2000 steps; the small rise with the auxiliary loss (0.016, 0.020) is within the noise of a 64-board validation set. \textbf{H1 is therefore not supported on synthetic data at this point.} \textbf{H2} holds for B1 (F1 0.465 $\to$ 0.578 from $K=1$ to $4$, then 0.570 at $K=8$, i.e.\ flat, so ``monotonic'' fails at 8); precision falls with $K$ (0.675 $\to$ 0.468) because merging across views leaves duplicates, while recall rises (0.355 $\to$ 0.730), matching the view-coverage argument (Fig.~\ref{fig:b1k}). For the joint model H2 is untestable while F1 is $\sim$0.01. H3 (with/without randomisation) is not yet run.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.62\linewidth]{figures/b1_vs_k.png}
+\caption{B1 precision, recall and F1 versus number of views $K$ (test split), with the Board2CAD base run for reference.}
+\label{fig:b1k}
+\end{figure}
+
+\section{Next Steps}
+\textbf{Timeline.} \emph{Nov 6--17: fix localisation.} Two options, in order: (a) hybrid, conditioning the decoder on B1 detections as input tokens so it only refines, orders and completes (keeps the joint-context hypothesis testable); (b) DETR-style set prediction with Hungarian loss instead of sorted autoregression, plus longer training (all runs so far $\le$3600 steps). Also run the pending B1-without-randomisation experiment (H3, synthetic half). \emph{Nov 18: real-board evaluation.} Pick 8--10 open-source KiCad boards, write a KiCad-to-parts-program converter for ground truth, capture phone video with ArUco markers for camera poses and match the phone field of view; report real results separately from synthetic. \emph{Nov 19--Dec 4: ablations and report.} Views $\{1,4,8\}$, frozen vs.\ LoRA, pose on/off, each randomisation factor, 3 seeds.
+
+\textbf{Challenges and mitigations.} (1) Joint model may still not localise: fall back to the hybrid, which at minimum matches B1 by construction and lets us still compare joint context against detection only. (2) Real-photo pose error and lighting: ArUco calibration, noise augmentation (already 1$^\circ$/2\,mm), appearance randomisation. (3) Small validation set and single seed: more boards and 3 seeds before claims. (4) Compute: 8-view batches are memory-heavy, so use gradient accumulation and $K\le4$ for training.
+
+\textbf{Success criteria.} Synthetic: joint or hybrid model F1 $\ge$ B1 at $K=4$ (0.578) with executable rate 1.0; H2 curve reported for both methods. Real: F1 reported on at least 8 boards, separately from synthetic, with the sim-to-real drop compared with and without randomisation (H3).
+
+\bibliographystyle{iclr2025_conference}
+\bibliography{refs}
+
+\clearpage
+\appendix
+\section{Appendix: figures}
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/val_curves.png}
+\caption{Validation F1 ($K=4$, 64 boards) versus training step for the diagnostic runs; all stay below 0.05, far under B1 (0.578 on test at $K=4$).}
+\label{fig:val}
+\end{figure}
+\end{document}
