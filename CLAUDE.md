@@ -11,14 +11,13 @@ Ownership in the proposal: Adinay = synthetic data, CadQuery/STEP builder, calib
 Hypotheses: H1 joint beats B1; H2 F1 rises with views 1->4->8; H3 appearance randomisation shrinks the synthetic-to-real drop; H4 render refinement lowers geometric error without changing recognition (stretch, nvdiffrast).
 Match rule: Hungarian on (package type, centre); correct only if type agrees and centre within 2 mm.
 
-## State in one paragraph (2026-11-05)
-Everything through the first end-to-end model is built and tested (32 tests). B1 is measured (test F1 0.47/0.59/0.58 for K=1/4/8). The proposal's model (one pooled DINOv2 CLS token per view)
-trains but does NOT localise parts (val F1 ~0.01), only learns the package prior. Overfit test proves the pipeline can learn (16 boards -> F1 0.74 free-running), so the
-issue is capacity/representation of one token per view, not a plumbing bug. First thing to try: `model.pool: grid`. No real-board work has started. See STATUS.md.
+## State in one paragraph (2026-11-06)
+Everything through the first end-to-end model is built and tested. B1 is measured with image-space rotation (test F1 0.465/0.578/0.570 for K=1/4/8). The proposal's model (one pooled DINOv2 CLS token per view)
+trains but does NOT localise parts (test F1 ~0.01). Diagnostics (grid pooling, geo embedding, binned coords, aux per-cell loss before and after fusion) all stay at val F1 < 0.05 with coord L1 ~0.078, while aux per-cell detection F1 reaches ~0.56, so the bottleneck is the autoregressive decoder not reading location from memory. H1 is not supported yet. H3 synthetic half: B1 trained with randomisation beats no-randomisation at every K. Next: decoder conditioned on detections, or set prediction. No real-board work has started. Milestone report draft is in `docs/report/` (main.tex + Overleaf zip). See STATUS.md.
 
 ## Where we left off / what is running
-- Machine A (Windows, RTX 5080) finished `runs/base` (configs/base.yaml, 3000+600 steps): test F1 0.011/0.015/0.014 for K=1/4/8 (table in STATUS.md). Checkpoints are not in git (runs/ ignored).
-- **Next work: follow `docs/PLAN.md`** (phased plan for executors; supersedes HANDOFF.md tasks A-D). Start at Phase 0 (Mac setup; its doc-copy step is already done) / Phase 1. Plain-words explainer: `docs/EXPLAINER.md`.
+- Nothing is running. Phases 1, 2, 4, 5a, 5b are done (results in `docs/results/`: sweep, b1_rot, phase4, phase5a, phase5b). Gate G1: all G < 0.05, so Phase 3 and 5 not started. Checkpoints are not in git (runs/ ignored).
+- **Next work: follow `docs/PLAN.md`** (phased plan for executors; supersedes HANDOFF.md tasks A-D); the next model change is the decoder fix above. Plain-words explainer: `docs/EXPLAINER.md`.
 - Workflow: Mac edits/tests/pushes; Windows (RTX 5080) runs GPU commands from each phase's "RUN ON WINDOWS" block and pushes results to `docs/results/`.
 - Learning tools (2026-11-06): `learn/` (walkthrough notebook, `trace.show`, `run_nb.py`, explorer) and project skills `/breakout` + `/check` in `.claude/skills/`. Mac: `.venv/bin/python`; Windows: `.venv\Scripts\python.exe` (install the notebook packages per README "Learning the code" first). Nothing in `src/` depends on `learn/`.
 - When you finish something: update STATUS.md tables, tick HANDOFF tasks, update this section, commit, push.

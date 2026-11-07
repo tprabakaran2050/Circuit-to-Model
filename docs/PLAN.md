@@ -323,6 +323,8 @@ Read `docs/results/sweep/README.md`. Rule:
 - Pick the G with the best val F1 at step 1000. If two are within 0.02, take the smaller G (cheaper).
 - If every G has val F1 < 0.05, do NOT start Phase 3. Opus designs a model change instead: see the "Phase 4 menu".
 
+Result (2026-11-06): all G < 0.05 -> Phase 4 run (docs/results/phase4, phase5a, phase5b); Phase 3 and 5 not started.
+
 Write the decision and its reason at the top of the sweep README, then commit.
 
 ## Phase 2 — Make B1 fair: rotation in image space + symmetry-aware rotation error  ·  Sonnet medium  ·  Mac (code), Windows (re-run)

@@ -6,7 +6,7 @@ Goal and plan: see the proposal summary in [CLAUDE.md](../CLAUDE.md). Design/dia
 | Milestone | Due | State |
 |---|---|---|
 | Generator + CadQuery builder | Oct 21 | Done, tested (round trip 1000 boards, STEP export) |
-| B1 + first end-to-end model | Nov 4 | Done: B1 measured; end-to-end model trains and decodes but **does not localise yet** (see below) |
+| B1 + first end-to-end model | Nov 4 | Done: B1 measured; end-to-end model trains but does not localise (see below). Milestone report drafted in docs/report/ |
 | Real-board evaluation | Nov 18 | Not started (no KiCad boards, no ArUco capture) |
 | Ablations, analysis, report | Dec 4 | Not started |
 | nvdiffrast refinement / B3 (stretch) | - | Not started |
@@ -62,3 +62,37 @@ This is the key open problem (H1 currently fails: B1 F1 0.58 vs 0.014). Checkpoi
 6. Real boards: pick 8-10 open-source KiCad boards, print ArUco markers, record phone video, build the KiCad -> parts-program converter, map FICS-PCB/FPIC taxonomy.
 7. Stretch: nvdiffrast render refinement (B3). Optional: Blender backend.
 8. Report (due Dec 4).
+
+## Update 2026-11-06
+**B1 with image-space rotation** (test, 128 boards; docs/results/b1_rot): old rot err 89.73/86.16/89.13 deg.
+
+| K | precision | recall | F1 | center mm | rot deg | rot sym deg |
+|---|---|---|---|---|---|---|
+| 1 | 0.675 | 0.355 | 0.465 | 0.84 | 78.15 | 23.70 |
+| 4 | 0.542 | 0.620 | 0.578 | 0.78 | 72.38 | 25.65 |
+| 8 | 0.468 | 0.730 | 0.570 | 0.73 | 77.46 | 24.06 |
+
+**Board2CAD diagnostics** (val F1 K=4, 64 boards; coord L1 = last-10 train mean; sources docs/results/sweep, phase4, phase5a, phase5b):
+
+| variant | val F1 | train coord L1 |
+|---|---|---|
+| CLS only (base, 3600 steps) | 0.008 | 0.080 |
+| grid G=4 / 8 / 16 (1000 steps) | 0.012 / 0.011 / 0.012 | 0.081 / 0.082 / 0.082 |
+| G=16 rerun (2000) | 0.009 | 0.081 |
+| + geo | 0.009 | 0.077 |
+| + binned coords | 0.005 | 0.088 |
+| + geo + bins | 0.010 | 0.085 |
+| + aux loss G=16 / G=32 | 0.016 / 0.020 | 0.078 / 0.078 |
+| aux on fusion output (G16 rerun) | 0.015 | 0.078 |
+| aux on pre-fusion features (G16) | 0.010 | 0.078 |
+
+Aux per-cell detection F1 (first-10 -> last-10 step mean): memory 0.498 -> 0.559, features 0.448 -> 0.560.
+
+**H3, synthetic half** (B1 evaluated on randomised test photos; docs/results/phase5b):
+
+| B1 training | K | precision | recall | F1 | center mm | rot sym deg |
+|---|---|---|---|---|---|---|
+| randomised | 1 / 4 / 8 | 0.675 / 0.542 / 0.468 | 0.355 / 0.620 / 0.730 | 0.465 / 0.578 / 0.570 | 0.84 / 0.78 / 0.73 | 23.70 / 25.65 / 24.06 |
+| none | 1 / 4 / 8 | 0.544 / 0.427 / 0.370 | 0.284 / 0.527 / 0.648 | 0.373 / 0.472 / 0.471 | 0.92 / 0.81 / 0.77 | 28.61 / 26.51 / 25.74 |
+
+**Conclusion:** H1 not supported yet. Per-cell detection is learned equally well before and after fusion, yet coordinate error does not move, so the bottleneck is the autoregressive decoder. Next: decoder conditioned on detections, or set prediction.

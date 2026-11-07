@@ -67,13 +67,13 @@ Georgia Institute of Technology}
 \textbf{Evaluation.} Splits come from \texttt{split\_seeds}(2000, 64, 128, seed 0) with no overlap (tested); test cameras are fixed (salt 12345). Predicted and true parts are matched by Hungarian assignment on (type, centre); a match is correct iff the type agrees and the centre is within 2\,mm. We report precision, recall, F1, centre error (mm), rotation error (deg, circular), symmetry-aware rotation error (0/180$^\circ$ equivalent for 2-fold symmetric parts, all rotations equivalent for square unmarked parts), size error, executable rate and seconds per board. Single seed; the validation set (64 boards) is small, so differences of $\sim$0.01 F1 are noise.
 
 \section{Experiments and Results}\label{sec:res}
-\textbf{Dataset pipeline.}\label{sec:data} Data are synthetic and unlimited; rendering takes about 25\,ms per board (8 views, 448\,px) on an RTX 5080. 43 tests (42 default plus 1 slow) check the pipeline, among them: text round trip of 1000 boards and constrained decoding always parsing, STEP export, generator constraints and no split leakage, camera calibration against the object-id map, occlusion existing, randomisation changing pixels, Hungarian match rules, and an oracle B1 (perfect detections) recovering parts with precision 1.0, recall $>$0.95 and centre error $<$0.05\,mm at 448\,px, so placement geometry is exact.
+\textbf{Dataset pipeline.}\label{sec:data} Data are synthetic and unlimited; rendering takes about 25\,ms per board (8 views, 448\,px) on an RTX 5080. 43 tests (42 default plus 1 slow) check the pipeline, among them: text round trip of 1000 boards, constrained decoding always parsing, STEP export, no split leakage, camera calibration against the object-id map, Hungarian match rules, and an oracle B1 (perfect detections) recovering parts with precision 1.0, recall $>$0.95 and centre error $<$0.05\,mm at 448\,px, so placement geometry is exact.
 
 \textbf{Baseline B1 (detect-then-place).} A small conv head on the frozen DINOv2 patch grid predicts, per 14\,px cell, objectness, package type, rotation and a sub-cell offset. Detections are lifted to the board plane with the known camera, merged across views (same type, within 2\,mm), and given the catalogue size. It is a natural baseline since it uses the same backbone, poses and metric, differing only in not decoding jointly. B1's first version had rotation error near chance ($\sim$90$^\circ$) because cameras spin around the board, so rotation in the image frame is not constant in the board frame. We now predict rotation in image space (cos/sin of 2$\theta$ and $\theta$) and convert it with the camera. Table~\ref{tab:b1} gives test results (128 boards, 2500 training steps); old rotation error is in the last column.
 
 \begin{table}[t]
 \centering\small
-\caption{Test split (128 boards, full randomisation). Board2CAD rows: base run, CLS token per view (STATUS.md). Rot = rotation error (deg); sym = symmetry-aware; old = B1 before the image-space fix.}
+\caption{Test split (128 boards, full randomisation). Board2CAD rows: base run, CLS token per view (STATUS.md). Rot = rotation error (deg); sym = symmetry-aware; old = B1 before the image-space fix. no-rand = B1 trained without appearance randomisation, tested on the same randomised images (H3, synthetic half).}
 \label{tab:b1}
 \begin{tabular}{llcccccccc}
 \toprule
@@ -82,6 +82,10 @@ Method & $K$ & Prec. & Rec. & F1 & Ctr (mm) & Rot & Rot sym & Rot old \\
 B1 & 1 & 0.675 & 0.355 & 0.465 & 0.84 & 78.15 & 23.70 & 89.73 \\
 B1 & 4 & 0.542 & 0.620 & 0.578 & 0.78 & 72.38 & 25.65 & 86.16 \\
 B1 & 8 & 0.468 & 0.730 & 0.570 & 0.73 & 77.46 & 24.06 & 89.13 \\
+\midrule
+B1 no-rand & 1 & 0.544 & 0.284 & 0.373 & 0.92 & n/a & 28.61 & n/a \\
+B1 no-rand & 4 & 0.427 & 0.527 & 0.472 & 0.81 & n/a & 26.51 & n/a \\
+B1 no-rand & 8 & 0.370 & 0.648 & 0.471 & 0.77 & n/a & 25.74 & n/a \\
 \midrule
 Board2CAD & 1 & 0.010 & 0.013 & 0.011 & 1.24 & 67.50 & n/a & n/a \\
 Board2CAD & 4 & 0.014 & 0.017 & 0.015 & 1.30 & 88.10 & n/a & n/a \\
@@ -94,7 +98,7 @@ Board2CAD & 8 & 0.013 & 0.016 & 0.014 & 1.24 & 76.00 & n/a & n/a \\
 
 \begin{table}[t]
 \centering\small
-\caption{Diagnostic study. Val F1 at the final validation point, $K=4$, 64 val boards, single seed. Coord L1 = mean of the last 10 training steps (normalised units). $G\times G$ = pooled patch grid, tokens per view = $G^2{+}1$. Phase 5b variants (aux before fusion, B1 without randomisation) are not yet run.}
+\caption{Diagnostic study. Val F1 at the final validation point, $K=4$, 64 val boards, single seed. Coord L1 = mean of the last 10 training steps (normalised units). $G\times G$ = pooled patch grid, tokens per view = $G^2{+}1$. Aux F1 = per-cell detection F1 of the auxiliary head, mean of first 10 $\to$ last 10 training steps.}
 \label{tab:diag}
 \begin{tabular}{lccccc}
 \toprule
@@ -112,11 +116,14 @@ $G{=}16$ (2000-step rerun) & 257 & 2000 & 0.009 & 0.081 \\
 \midrule
 + dense aux loss, $G{=}16$ & 257 & 2000 & 0.016 & 0.078 \\
 + dense aux loss, $G{=}32$ & 1025 & 2000 & 0.020 & 0.078 \\
+\midrule
+aux on fusion output ($G{=}16$, rerun) & 257 & 2000 & 0.015 & 0.078 \\
+aux on pre-fusion features ($G{=}16$) & 257 & 2000 & 0.010 & 0.078 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\textbf{Interpretation.} Joint decoding does not yet localise parts: F1 is 0.005--0.020 against 0.578 for B1 at $K=4$, and coordinate L1 stays near 0.08 across all variants, consistent with predicting from sequence position and package prior rather than from image evidence. Spatial tokens, camera-ray embeddings, binned coordinates and dense per-cell supervision did not change this within 1000--2000 steps; the small rise with the auxiliary loss (0.016, 0.020) is within the noise of a 64-board validation set. \textbf{H1 is therefore not supported on synthetic data at this point.} \textbf{H2} holds for B1 (F1 0.465 $\to$ 0.578 from $K=1$ to $4$, then 0.570 at $K=8$, i.e.\ flat, so ``monotonic'' fails at 8); precision falls with $K$ (0.675 $\to$ 0.468) because merging across views leaves duplicates, while recall rises (0.355 $\to$ 0.730), matching the view-coverage argument (Fig.~\ref{fig:b1k}). For the joint model H2 is untestable while F1 is $\sim$0.01. H3 (with/without randomisation) is not yet run.
+\textbf{Interpretation.} Joint decoding does not yet localise parts: F1 is 0.005--0.020 against 0.578 for B1 at $K=4$, and coordinate L1 stays near 0.08 across all variants, consistent with predicting from sequence position and package prior rather than from image evidence. Spatial tokens, camera-ray embeddings, binned coordinates and dense per-cell supervision did not change this within 1000--2000 steps; the small rise with the auxiliary loss (0.016, 0.020) is within the noise of a 64-board validation set. \textbf{H1 is therefore not supported on synthetic data at this point.} \textbf{H2} holds for B1 (F1 0.465 $\to$ 0.578 from $K=1$ to $4$, then 0.570 at $K=8$, i.e.\ flat, so ``monotonic'' fails at 8); precision falls with $K$ (0.675 $\to$ 0.468) because merging across views leaves duplicates, while recall rises (0.355 $\to$ 0.730), matching the view-coverage argument (Fig.~\ref{fig:b1k}). For the joint model H2 is untestable while F1 is $\sim$0.01. \textbf{Aux placement.} The auxiliary per-cell detection F1 is learned equally well on the fusion output (0.498 $\to$ 0.559) and on pre-fusion features (0.448 $\to$ 0.560), so spatial information survives fusion; yet coordinate L1 is unchanged ($\sim$0.078), so the bottleneck is the autoregressive decoder not reading location from memory (see Next Steps). \textbf{H3 (synthetic half):} training with randomisation raises F1 on randomised test images at every $K$ (0.373 $\to$ 0.465, 0.472 $\to$ 0.578, 0.471 $\to$ 0.570 at $K=1,4,8$, Table~\ref{tab:b1}); the real-photo half awaits real boards.
 
 \begin{figure}[t]
 \centering
@@ -126,7 +133,7 @@ $G{=}16$ (2000-step rerun) & 257 & 2000 & 0.009 & 0.081 \\
 \end{figure}
 
 \section{Next Steps}
-\textbf{Timeline.} \emph{Nov 6--17: fix localisation.} Two options, in order: (a) hybrid, conditioning the decoder on B1 detections as input tokens so it only refines, orders and completes (keeps the joint-context hypothesis testable); (b) DETR-style set prediction with Hungarian loss instead of sorted autoregression, plus longer training (all runs so far $\le$3600 steps). Also run the pending B1-without-randomisation experiment (H3, synthetic half). \emph{Nov 18: real-board evaluation.} Pick 8--10 open-source KiCad boards, write a KiCad-to-parts-program converter for ground truth, capture phone video with ArUco markers for camera poses and match the phone field of view; report real results separately from synthetic. \emph{Nov 19--Dec 4: ablations and report.} Views $\{1,4,8\}$, frozen vs.\ LoRA, pose on/off, each randomisation factor, 3 seeds.
+\textbf{Timeline.} \emph{Nov 6--17: fix localisation.} The diagnostics show detection is learnable but the decoder does not use it, so the fix targets the decoder. Two options, in order: (a) hybrid, conditioning the decoder on detections as input tokens so it only refines, orders and completes (keeps the joint-context hypothesis testable); (b) DETR-style set prediction with Hungarian loss instead of sorted autoregression, plus longer training (all runs so far $\le$3600 steps). \emph{Nov 18: real-board evaluation.} Pick 8--10 open-source KiCad boards, write a KiCad-to-parts-program converter for ground truth, capture phone video with ArUco markers for camera poses and match the phone field of view; report real results separately from synthetic. \emph{Nov 19--Dec 4: ablations and report.} Views $\{1,4,8\}$, frozen vs.\ LoRA, pose on/off, each randomisation factor, 3 seeds.
 
 \textbf{Challenges and mitigations.} (1) Joint model may still not localise: fall back to the hybrid, which at minimum matches B1 by construction and lets us still compare joint context against detection only. (2) Real-photo pose error and lighting: ArUco calibration, noise augmentation (already 1$^\circ$/2\,mm), appearance randomisation. (3) Small validation set and single seed: more boards and 3 seeds before claims. (4) Compute: 8-view batches are memory-heavy, so use gradient accumulation and $K\le4$ for training.
 
