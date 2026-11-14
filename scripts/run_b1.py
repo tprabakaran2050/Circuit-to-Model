@@ -61,6 +61,7 @@ det.eval()
 results = {}
 for K in (1, 4, 8):
     sc = Scores()
+    t_k = time.time()
     for i in range(0, len(seeds["test"]), 4):
         batch = make_batch(seeds["test"][i:i + 4], dc_eval, K, dev, salt=12345, train=False)
         patches, g, _ = patches_and_targets(batch)
@@ -70,7 +71,9 @@ for K in (1, 4, 8):
             pred = detections_to_board(per_img[b * K:(b + 1) * K], cams, board.width, board.length)
             sc.add(pred, board, hidden_parts(vis.cpu().numpy()), True)
     results[K] = sc.summary()
+    results[K]["sec_per_board"] = (time.time() - t_k) / len(seeds["test"])  # includes rendering
     print(K, json.dumps(results[K]), flush=True)
+print(f"train+eval wall {time.time() - t0:.0f}s, peak GPU mem {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB", flush=True)
 Path(a.out).mkdir(parents=True, exist_ok=True)
 Path(a.out, "results.json").write_text(json.dumps(results, indent=1))
 torch.save(det.state_dict(), Path(a.out, "detector.pt"))
