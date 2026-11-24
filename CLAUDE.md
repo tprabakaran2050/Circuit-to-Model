@@ -1,5 +1,7 @@
 # CLAUDE.md - project memory and handoff
 
+**Newest handoff (2026-11-24): read `START_HERE.md` first. It has the stage diagnosis and the B1 resolution results. It also corrects the old "coord L1 0.078 = 6-8 mm" note: the real xy error is about 19 mm.**
+
 Read this first, then `docs/STATUS.md` (results, issues, next steps), `docs/HANDOFF.md` (experiments to run), `docs/DESIGN.md` (architecture diagram, grammar, deviations).
 
 ## Project
